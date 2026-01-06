@@ -6,7 +6,7 @@ import {
   Layers, Keyboard as LucideKeyboard, Search, Users, UserPlus
 } from 'lucide-react';
 import AuthModal from './AuthModal';
-import { supabase } from './lib/supabase';
+import { auth, logout, onAuthStateChanged, saveUserData, loadUserData } from './lib/firebase';
 
 // --- 1. 定数とユーティリティ (エラー回避のため最上部に定義) ---
 
@@ -800,81 +800,56 @@ const App = () => {
   const [isTeamModalOpen, setIsTeamModalOpen] = useState(false);
   const [isShortcutModalOpen, setIsShortcutModalOpen] = useState(false);
 
-  // Supabase Authentication
+  // Firebase Authentication
   useEffect(() => {
-    if (!supabase) return;
-    
-    // Get current session
-    supabase.auth.getSession().then(({ data: { session } }) => {
-      setUser(session?.user ?? null);
+    const unsubscribe = onAuthStateChanged(auth, (currentUser) => {
+      setUser(currentUser);
     });
 
-    // Listen for auth changes
-    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
-      setUser(session?.user ?? null);
-    });
-
-    return () => subscription.unsubscribe();
+    return () => unsubscribe();
   }, []);
 
-  // Load data from Supabase when user logs in
+  // Load data from Firebase when user logs in
   useEffect(() => {
-    if (!supabase || !user) return;
+    if (!user) return;
 
-    const loadData = async () => {
+    const fetchData = async () => {
       try {
-        const { data, error } = await supabase
-          .from('tasks')
-          .select('*')
-          .eq('user_id', user.id)
-          .order('created_at', { ascending: false })
-          .limit(1)
-          .single();
-
-        if (error && error.code !== 'PGRST116') throw error;
-        if (data) {
-          setTreeList(data.tree_data);
-          setTeam(data.team_data || DEFAULT_TEAM);
+        const result = await loadUserData(user.uid);
+        if (result.success && result.data) {
+          setTreeList(result.data.tree_data || initialTreeData);
+          setTeam(result.data.team_data || DEFAULT_TEAM);
         }
       } catch (error) {
         console.error('Failed to load data:', error);
       }
     };
 
-    loadData();
+    fetchData();
   }, [user]);
 
-  // Save data to Supabase when it changes
+  // Save data to Firebase when it changes
   useEffect(() => {
-    if (!supabase || !user) return;
+    if (!user) return;
 
-    const saveData = async () => {
+    const timeoutId = setTimeout(async () => {
       try {
-        const { error } = await supabase
-          .from('tasks')
-          .upsert({
-            user_id: user.id,
-            tree_data: treeList,
-            team_data: team,
-            updated_at: new Date().toISOString()
-          }, {
-            onConflict: 'user_id'
-          });
-
-        if (error) throw error;
+        await saveUserData(user.uid, treeList, team);
       } catch (error) {
         console.error('Failed to save data:', error);
       }
-    };
+    }, 1000);
 
-    const timeoutId = setTimeout(saveData, 1000);
     return () => clearTimeout(timeoutId);
   }, [treeList, team, user]);
 
   const handleLogout = async () => {
-    if (!supabase) return;
-    await supabase.auth.signOut();
-    setUser(null);
+    try {
+      await logout();
+      setUser(null);
+    } catch (error) {
+      console.error('Failed to logout:', error);
+    }
   };
 
   useEffect(() => localStorage.setItem(STORAGE_KEY, JSON.stringify(treeList)), [treeList]);
@@ -919,30 +894,28 @@ const App = () => {
           <div className="flex items-center gap-4 text-left">
             <TeamLegend team={team} onOpenEditor={() => setIsTeamModalOpen(true)} />
             <div className="h-4 w-px bg-slate-200 mx-1" />
-            {supabase && (
-              user ? (
-                <div className="flex items-center gap-2">
-                  <div className="flex items-center gap-2 px-3 py-1.5 bg-slate-50 border rounded-xl">
-                    <Mail size={14} className="text-slate-400" />
-                    <span className="text-xs font-bold text-slate-600">{user.email}</span>
-                  </div>
-                  <button
-                    onClick={handleLogout}
-                    className="flex items-center gap-1 px-3 py-1.5 text-xs font-bold text-slate-500 hover:text-red-600 border border-transparent hover:border-red-200 rounded-xl transition-all"
-                  >
-                    <LogOut size={14} />
-                    ログアウト
-                  </button>
+            {user ? (
+              <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2 px-3 py-1.5 bg-slate-50 border rounded-xl">
+                  <Mail size={14} className="text-slate-400" />
+                  <span className="text-xs font-bold text-slate-600">{user.email}</span>
                 </div>
-              ) : (
                 <button
-                  onClick={() => setIsAuthModalOpen(true)}
-                  className="flex items-center gap-2 px-4 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold transition-all shadow-sm"
+                  onClick={handleLogout}
+                  className="flex items-center gap-1 px-3 py-1.5 text-xs font-bold text-slate-500 hover:text-red-600 border border-transparent hover:border-red-200 rounded-xl transition-all"
                 >
-                  <User size={14} />
-                  ログイン
+                  <LogOut size={14} />
+                  ログアウト
                 </button>
-              )
+              </div>
+            ) : (
+              <button
+                onClick={() => setIsAuthModalOpen(true)}
+                className="flex items-center gap-2 px-4 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold transition-all shadow-sm"
+              >
+                <User size={14} />
+                ログイン
+              </button>
             )}
           </div>
         </header>
